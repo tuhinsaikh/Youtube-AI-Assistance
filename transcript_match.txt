@@ -1,0 +1,566 @@
+Created At: 2026-06-22T06:03:22Z
+Completed At: 2026-06-22T06:03:22Z
+File Path: `file:///c:/Self%20Projects/Youtube%20Assistance/backend/graph.py`
+Total Lines: 558
+Total Bytes: 42521
+Showing lines 1 to 558
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+1: import json
+2: import re
+3: from typing import TypedDict, List, Dict, Any
+4: from pydantic import BaseModel, Field
+5: from langgraph.graph import StateGraph, END
+6: from langchain_ollama import ChatOllama
+7: from langchain_core.messages import HumanMessage, SystemMessage
+8: 
+9: from backend.config import OLLAMA_BASE_URL, MOCK_LLM
+10: from backend.services.trends import get_merged_trends
+11: 
+12: # Pydantic Schemas for Structured Output
+13: class TopicAnalysis(BaseModel):
+14:     rank: int = Field(description="Rank of the topic from 1 to 30")
+15:     title: str = Field(description="Catchy, engaging title of the topic in Bengali")
+16:     description: str = Field(description="Brief outline of the YouTube video content")
+17:     source: str = Field(description="Feeds source or platform where the trend originated (e.g., youtube, bbc_bengali, etc.)")
+18:     category: str = Field(description="Target Category: Tech & AI, Science, Howto & Lifestyle, Gaming, Education, Travel & Food, Art & Creativity, Motivation, Podcasts, Safe Pranks & Comedy, or People & Blogs")
+19:     engagement_score: int = Field(description="Estimated engagement score out of 100 based on Bengali audience demand")
+20:     analytical_reasoning: str = Field(description="Detailed analysis of why this is trending and its specific Bengali appeal")
+21: 
+22: class TopicAnalysisResponse(BaseModel):
+23:     topics: List[TopicAnalysis] = Field(description="List of top 30 ranked trending topics")
+24: 
+25: # Define the Graph State
+26: class WorkflowState(TypedDict):
+27:     raw_topics: List[Dict[str, Any]]
+28:     ranked_topics: List[Dict[str, Any]]
+29:     selected_topic: str
+30:     model: str
+31:     script_history: List[str]
+32:     current_script: str
+33:     scene_breakdown: List[Dict[str, Any]]
+34: 
+35: # Generate 30 diverse mock topics matching the schema
+36: MOCK_RANKED_30_TOPICS = [
+37:     {
+38:         "rank": 1,
+39:         "title": "কৃত্রিম বুদ্ধিমত্তা (AI) কীভাবে আপনার ক্যারিয়ার পরিবর্তন করবে?",
+40:         "description": "ভিডিওটিতে আলোচনা করা হবে কীভাবে এআই বিভিন্ন কর্মক্ষেত্রে প্রভাব ফেলছে এবং কীভাবে শিক্ষার্থীরা নিজেদের ভবিষ্যৎ ক্যারিয়ারের জন্য প্রস্তুত করতে পারে।",
+41:         "source": "youtube",
+42:         "category": "Tech & AI",
+43:         "engagement_score": 95,
+44:         "analytical_reasoning": "এআই ক্যারিয়ার সচেতন তরুণ প্রজন্মকে খুবই টানে। এটি এই মুহূর্তের সবচেয়ে ট্রেন্ডিং প্রযুক্তি।"
+45:     },
+46:     {
+47:         "rank": 2,
+48:         "title": "কম বাজেটে সেরা ৫টি স্মার্টফোন (২০২৬)",
+49:         "description": "চলতি বছরের সেরা বাজেট ফ্রেন্ডলি ফোনগুলোর খুঁটিনাটি ফিচার, দাম এবং কর্মক্ষমতার রিভিউ।",
+50:         "source": "youtube",
+51:         "category": "Tech & AI",
+52:         "engagement_score": 93,
+53:         "analytical_reasoning": "বাঙালি দর্শকদের মাঝে বাজেট স্মার্টফোনের রিভিউ ও গাইডলাইনের সবসময়ই ব্যাপক চাহিদা থাকে।"
+54:     },
+55:     {
+56:         "rank": 3,
+57:         "title": "মহাবিশ্বের ব্ল্যাক হোল রহস্য: বিজ্ঞান যখন কল্পবিজ্ঞানকে হার মানায়",
+58:         "description": "সহজ বাংলায় ব্ল্যাক হোলের কার্যপ্রণালী, রহস্যময় ঘটনা এবং সাম্প্রতিক বৈজ্ঞানিক আবিষ্কারের চমৎকার বিশ্লেষণ।",
+59:         "source": "bbc_bengali",
+60:         "category": "Science",
+61:         "engagement_score": 90,
+62:         "analytical_reasoning": "মহাকাশ ও বিজ্ঞান বিষয়ক তথ্যভিত্তিক ভিডিও বাংলায় দারুণ জনপ্রিয়তা পাচ্ছে।"
+63:     },
+64:     {
+65:         "rank": 4,
+66:         "title": "সফল উদ্যোক্তাদের ৫টি সকালের অভ্যাস",
+67:         "description": "পৃথিবীর শীর্ষ সফল ব্যক্তিদের সকালের রুটিন এবং কীভাবে আপনি তা আপনার জীবনে প্রয়োগ করতে পারেন।",
+68:         "source": "google_trends_in",
+69:         "category": "Motivation",
+70:         "engagement_score": 88,
+71:         "analytical_reasoning": "উৎসাহমূলক ও জীবনযাত্রার মান উন্নয়ন সংক্রান্ত ভিডিওর একটি বিশ্বস্ত ও নিয়মিত দর্শক রয়েছে।"
+72:     },
+73:     {
+74:         "rank": 5,
+75:         "title": "স্মার্ট উপায়ে ভ্রমণের হ্যাকস: কম খরচে ভারত ও বাংলাদেশ ভ্রমণ",
+76:         "description": "বাজেট ট্রাভেলারদের জন্য হোটেল বুকিং, খাবার এবং যাতায়াতের সেরা কিছু টিপস ও ট্রিকস।",
+77:         "source": "youtube",
+78:         "category": "Travel & Food",
+79:         "engagement_score": 87,
+80:         "analytical_reasoning": "ভ্রমণ ও অ্যাডভেঞ্চার ভালোবাসেন এমন বাঙালিদের জন্য এটি খুবই তথ্যবহুল এবং কাজের হবে।"
+81:     },
+82:     {
+83:         "rank": 6,
+84:         "title": "কীভাবে ঘরে বসে ফ্রিল্যান্সিং শুরু করবেন?",
+85:         "description": "নতুনদের জন্য ফ্রিল্যান্সিং এর সঠিক গাইডলাইন, কাজের ক্ষেত্র এবং পেমেন্ট উত্তোলনের সহজ পদ্ধতি।",
+86:         "source": "youtube",
+87:         "category": "Education",
+88:         "engagement_score": 86,
+89:         "analytical_reasoning": "ছাত্র ও বেকারদের কাছে এটি দারুণ আকর্ষণীয় একটি বিষয়।"
+90:     },
+91:     {
+92:         "rank": 7,
+93:         "title": "ডিপ ফেক প্রযুক্তি: কীভাবে ভিডিও দেখে প্রতারিত হচ্ছেন?",
+94:         "description": "ডিপ ফেকের আসল রূপ উন্মোচন এবং এ থেকে বাঁচার জন্য সাইবার নিরাপত্তা সংক্রান্ত পরামর্শ।",
+95:         "source": "zee_bengali",
+96:         "category": "Tech & AI",
+97:         "engagement_score": 84,
+98:         "analytical_reasoning": "অনলাইন নিরাপত্তা ও সাইবার সচেতনতা তৈরি নিয়ে দর্শকদের কৌতূহল রয়েছে।"
+99:     },
+100:     {
+101:         "rank": 8,
+102:         "title": "বাঙালি রান্নায় স্বাদ বাড়ানোর গোপন মসলা হ্যাকস",
+103:         "description": "পুরোনো ঐতিহ্যবাহী রান্নার স্বাদ দ্বিগুণ করতে ৫টি সহজ ঘরোয়া মসলার মিশ্রণ।",
+104:         "source": "sangbad_pratidin",
+105:         "category": "Howto & Lifestyle",
+106:         "engagement_score": 82,
+107:         "analytical_reasoning": "খাদ্যরসিক বাঙালিদের জন্য রান্নাবান্না ও খাবারের ভিডিও খুবই জনপ্রিয়।"
+108:     },
+109:     {
+110:         "rank": 9,
+111:         "title": "সময় বাঁচানোর সেরা ৫টি কম্পিউটার ও উইন্ডোজ ট্রিকস",
+112:         "description": "কম্পিউটারে কাজ দ্রুত করার কিছু অসাধারণ কিবোর্ড শর্টকাট ও হিডেন সেটিংস।",
+113:         "source": "youtube",
+114:         "category": "Tech & AI",
+115:         "engagement_score": 81,
+116:         "analytical_reasoning": "প্রাত্যহিক প্রযুক্তি ব্যবহারের টিপস দর্শকদের বাস্তব জীবনে অনেক সাহায্য করে।"
+117:     },
+118:     {
+119:         "rank": 10,
+120:         "title": "রক্তাল্পতা বা অ্যানিমিয়া দূর করার সহজ উপায়",
+121:         "description": "খাবারের পুষ্টিগুণ ঠিক রেখে কীভাবে প্রাকৃতিকভাবে রক্তাল্পতা দূর করবেন, তার সমাধান।",
+122:         "source": "prothom_alo",
+123:         "category": "Howto & Lifestyle",
+124:         "engagement_score": 80,
+125:         "analytical_reasoning": "স্বাস্থ্য সচেতন মানুষের জন্য এ জাতীয় উপদেশমূলক ভিডিওর দীর্ঘস্থায়ী ভিউ থাকে।"
+126:     },
+127:     {
+128:         "rank": 11,
+129:         "title": "জেমস ওয়েব টেলিস্কোপের পাঠানো সাম্প্রতিক মহাজাগতিক ছবিগুলোর রহস্য",
+130:         "description": "নাসার জেমস ওয়েব টেলিস্কোপ থেকে পাওয়া মহাকাশের অবাক করা ছবি ও আবিষ্কারের সহজ বাংলা ব্যাখ্যা।",
+131:         "source": "bbc_bengali",
+132:         "category": "Science",
+133:         "engagement_score": 79,
+134:         "analytical_reasoning": "রহস্যময় বৈজ্ঞানিক আবিষ্কার মহাকাশপ্রেমী দর্শকদের কৌতূহলকে তৃপ্ত করে।"
+135:     },
+136:     {
+137:         "rank": 12,
+138:         "title": "বাজেট ফ্রেন্ডলি ঘর সাজানোর সেরা আইডিয়া",
+139:         "description": "কম খরচে ইনডোর গাছপালা এবং রিসাইকেল করা জিনিসপত্র দিয়ে বাড়ি নান্দনিক করার টিপস।",
+140:         "source": "sangbad_pratidin",
+141:         "category": "Howto & Lifestyle",
+142:         "engagement_score": 78,
+143:         "analytical_reasoning": "বাসা সাজানো ও ডিআইওয়াই ক্যাটাগরি ফ্যামিলি অডিয়েন্সের মাঝে খুব জনপ্রিয়।"
+144:     },
+145:     {
+146:         "rank": 13,
+147:         "title": "স্মার্টফোনের ব্যাটারির লাইফ বাড়ানোর সঠিক নিয়ম",
+148:         "description": "ভুল চার্জিং পদ্ধতি কীভাবে আপনার ফোনের ব্যাটারি নষ্ট করছে এবং তা ঠিক করার উপায়।",
+149:         "source": "youtube",
+150:         "category": "Tech & AI",
+151:         "engagement_score": 77,
+152:         "analytical_reasoning": "মোবাইল ব্যাটারি ও চার্জিং নিয়ে প্রায় প্রতিটি ব্যবহারকারীই চিন্তিত থাকেন।"
+153:     },
+154:     {
+155:         "rank": 14,
+156:         "title": "বাঙালি লোকসংগীতের বিবর্তন: একতারা থেকে আধুনিক স্টুডিও",
+157:         "description": "ঐতিহ্যবাহী লালনগীতি ও বাউল গানের রূপান্তর এবং আধুনিক মিউজিক ইন্ডাস্ট্রিতে এর প্রভাব।",
+158:         "source": "dhaka_tribune",
+159:         "category": "People & Blogs",
+160:         "engagement_score": 76,
+161:         "analytical_reasoning": "বাঙালি সংস্কৃতি ও সংগীতের গৌরবময় ইতিহাস দর্শকদের আবেগ স্পর্শ করে।"
+162:     },
+163:     {
+164:         "rank": 15,
+165:         "title": "নতুন ভাষা শেখার ৩টি বৈজ্ঞানিক ও সহজ কৌশল",
+166:         "description": "খুব দ্রুত যেকোনো নতুন ভাষা (যেমন ইংরেজি, স্প্যানিশ) আয়ত্ত করার মেমরি হ্যাকস।",
+167:         "source": "google_trends_in",
+168:         "category": "Education",
+169:         "engagement_score": 75,
+170:         "analytical_reasoning": "শিক্ষার্থী ও চাকরিপ্রার্থীদের জন্য ভাষা শেখা ক্যারিয়ারের বড় সম্পদ।"
+171:     },
+172:     {
+173:         "rank": 16,
+174:         "title": "টাকা জমানোর সহজ '৫০/৩০/২০' বাজেট ফর্মুলা",
+175:         "description": "আপনার আয়ের সঠিক বণ্টন ও ভবিষ্যতের জন্য সঞ্চয় করার কার্যকরী বৈশ্বিক আর্থিক নিয়ম।",
+176:         "source": "youtube",
+177:         "category": "Education",
+178:         "engagement_score": 74,
+179:         "analytical_reasoning": "ব্যক্তিগত অর্থনৈতিক পরিকল্পনা ও অর্থ সাশ্রয়ের টিপস দারুণ সাড়া ফেলে।"
+180:     },
+181:     {
+182:         "rank": 17,
+183:         "title": "সুন্দরবন রক্ষায় আধুনিক প্রযুক্তির ব্যবহার",
+184:         "description": "ড্রোনের মাধ্যমে রয়েল বেঙ্গল টাইগার ট্র্যাকিং এবং চোরাশিকারীদের রুখতে বনের আধুনিক পাহারা পদ্ধতি।",
+185:         "source": "prothom_alo",
+186:         "category": "Science",
+187:         "engagement_score": 73,
+188:         "analytical_reasoning": "প্রকৃতি ও রয়েল বেঙ্গল টাইগার সংশ্লিষ্ট জাতীয় গর্বের খবর সবাইকে টানে।"
+189:     },
+190:     {
+191:         "rank": 18,
+192:         "title": "কফি পানের উপকারিতা বনাম অপকারিতা: বিজ্ঞান কী বলে?",
+193:         "description": "প্রতিদিন কফি পানের স্বাস্থ্যগত ভালো-মন্দ দিক এবং সঠিক পরিমাণ নিয়ে আলোচনা।",
+194:         "source": "prothom_alo",
+195:         "category": "Howto & Lifestyle",
+196:         "engagement_score": 72,
+197:         "analytical_reasoning": "দৈনন্দিন লাইফস্টাইলে খাদ্যাভ্যাস নিয়ে বিজ্ঞানসম্মত আলোচনা বিশ্বস্ত ভিউয়ারশিপ পায়।"
+198:     },
+199:     {
+200:         "rank": 19,
+201:         "title": "কীভাবে আপনার কনফিডেন্স বা আত্মবিশ্বাস বাড়াবেন?",
+202:         "description": "কথা বলার জড়তা কাটানো এবং যেকোনো পরিস্থিতিতে দায়িত্বশীল ব্যক্তিত্ব বজায় রাখার সাইকোলজিক্যাল টিপস।",
+203:         "source": "google_trends_in",
+204:         "category": "Motivation",
+205:         "engagement_score": 71,
+206:         "analytical_reasoning": "ব্যক্তিত্ব উন্নয়ন ও মোটিভেশনাল ভিডিওর দারুণ চল রয়েছে বাঙালির মাঝে।"
+207:     },
+208:     {
+209:         "rank": 20,
+210:         "title": "সিলিকন ভ্যালিতে বাঙালি ইঞ্জিনিয়ারদের সাফল্যের গল্প",
+211:         "description": "গুগল, মেটা এবং অ্যাপল এর মতো জায়ান্ট কোম্পানিতে কাজ করা বাঙালি সফটওয়্যার ইঞ্জিনিয়ারদের অণুপ্রেরণাদায়ক সাক্ষাৎকার।",
+212:         "source": "dhaka_tribune",
+213:         "category": "Podcasts",
+214:         "engagement_score": 70,
+215:         "analytical_reasoning": "বিশ্বমঞ্চে বাঙালির আইটি ক্ষেত্রে সাফল্য তরুণ প্রজন্মকে অনুপ্রাণিত করে।"
+216:     },
+217:     {
+218:         "rank": 21,
+219:         "title": "স্টাডি হ্যাকস: কীভাবে পড়াশোনায় দীর্ঘক্ষণ মনোযোগ ধরে রাখবেন?",
+220:         "description": "পোমোডোরো টেকনিক এবং পরীক্ষার প্রস্তুতি নেওয়ার সেরা বৈজ্ঞানিক মেথডসমূহ।",
+221:         "source": "google_trends_in",
+222:         "category": "Education",
+223:         "engagement_score": 69,
+224:         "analytical_reasoning": "পরীক্ষার আগে বা ক্যারিয়ার প্রস্তুতিতে ছাত্রদের জন্য এই ভিডিওগুলো সোনার খনি।"
+225:     },
+226:     {
+227:         "rank": 22,
+228:         "title": "কম্পিউটারের প্রসেসর ক্রয়ের সহজ গাইড: Intel নাকি AMD?",
+229:         "description": "গেমার ও কন্টেন্ট ক্রিয়েটরদের জন্য সঠিক বাজেট প্রসেসর সিলেক্ট করার তুলনামূলক গাইডলাইন।",
+230:         "source": "youtube",
+231:         "category": "Gaming",
+232:         "engagement_score": 68,
+233:         "analytical_reasoning": "পিসি বিল্ডারদের জন্য এটি অত্যন্ত দরকারী সিদ্ধান্তমূলক ভিডিও।"
+234:     },
+235:     {
+236:         "rank": 23,
+237:         "title": "কীভাবে মানসিকভাবে শক্তিশালী থাকা যায়: স্ট্রেস ম্যানেজমেন্ট",
+238:         "description": "কর্মক্ষেত্রের মানসিক চাপ কমাতে ব্রিদিং এক্সারসাইজ এবং সচেতনতার সহজ অনুশীলন।",
+239:         "source": "bbc_bengali",
+240:         "category": "Motivation",
+241:         "engagement_score": 67,
+242:         "analytical_reasoning": "মেডিকেল ও মানসিক স্বাস্থ্য সংক্রান্ত সচেতনতা বৃদ্ধিতে কন্টেন্টের ভালো চাহিদা রয়েছে।"
+243:     },
+244:     {
+245:         "rank": 24,
+246:         "title": "ইন্টারনেটের ইতিহাস: ডাব্লুডাব্লুডাব্লু (WWW) থেকে আজকের ৫জি প্রযুক্তি",
+247:         "description": "কীভাবে ইন্টারনেট আবিষ্কার হয়েছিল এবং কীভাবে এটি আমাদের সামাজিক যোগাযোগকে চিরতরে বদলে দিল।",
+248:         "source": "zee_bengali",
+249:         "category": "Science",
+250:         "engagement_score": 66,
+251:         "analytical_reasoning": "নস্টালজিয়া এবং ঐতিহাসিক বিবর্তনমূলক ভিডিও তথ্যপ্রেমীরা পছন্দ করেন।"
+252:     },
+253:     {
+254:         "rank": 25,
+255:         "title": "ল্যাপটপ কেনার আগে ৫টি বিষয় অবশ্যই দেখে নিন",
+256:         "description": "বাজেট, র‍্যাম, স্টোরেজ টাইপ এবং ডিসপ্লে প্যানেল সংক্রান্ত দরকারী চেকলিস্ট।",
+257:         "source": "youtube",
+258:         "category": "Tech & AI",
+259:         "engagement_score": 65,
+260:         "analytical_reasoning": "নতুন ল্যাপটপ কেনার সময় দর্শকরা দ্বিধাদ্বন্দ্বে থাকেন, তাদের সঠিক দিকনির্দেশনা দেবে এটি।"
+261:     },
+262:     {
+263:         "rank": 26,
+264:         "title": "প্লাস্টিক দূষণ রোধে পাটপণ্য তৈরিতে নতুন অগ্রগতি",
+265:         "description": "পাট দিয়ে তৈরি পলিথিনের বিকল্প সোনালী ব্যাগ নিয়ে সাম্প্রতিক অগ্রগতি ও সম্ভাবনা।",
+266:         "source": "prothom_alo",
+267:         "category": "Science",
+268:         "engagement_score": 64,
+269:         "analytical_reasoning": "দেশীয় উদ্ভাবন ও সোনালী আঁশের গৌরব পুনরুদ্ধারের কাহিনী বাঙালি দর্শক খুব গর্বের সাথে দেখে।"
+270:     },
+271:     {
+272:         "rank": 27,
+273:         "title": "স্টেজে ভয় কাটিয়ে কথা বলার ৫টি সুবর্ণ নিয়ম",
+274:         "description": "হাজার মানুষের সামনে ভয় কাটিয়ে কথা বলার জন্য বডি ল্যাঙ্গুয়েজ ও ভয়েস মডুলেশনের টিপস।",
+275:         "source": "google_trends_in",
+276:         "category": "Education",
+277:         "engagement_score": 63,
+278:         "analytical_reasoning": "স্টেজের ভয় দূর করতে ছাত্র ও পেশাজীবী উভয়ের জন্যই এটি চমৎকার পথপ্রদর্শক।"
+279:     },
+280:     {
+281:         "rank": 28,
+282:         "title": "ইউটিউব চ্যানেলের ভিউ বাড়াতে সঠিক এসইও (SEO) করার কৌশল",
+283:         "description": "টাইটেল, ডেসক্রিপশন এবং কি-ওয়ার্ড ব্যবহারের মাধ্যমে কন্টেন্ট র‍্যাংক করার সেরা পদ্ধতি।",
+284:         "source": "youtube",
+285:         "category": "Tech & AI",
+286:         "engagement_score": 62,
+287:         "analytical_reasoning": "নতুন কন্টেন্ট ক্রিয়েটররা তাদের চ্যানেলের ভিউ বাড়াতে এই ভিডিওগুলো দেখতে ভালোবাসেন।"
+288:     },
+289:     {
+290:         "rank": 29,
+291:         "title": "বারান্দায় বারোমাসি কাঁচামরিচ ও টমেটো চাষ করার টিপস",
+292:         "description": "শহরের বারান্দায় বা ছাদে অল্প জায়গায় প্রাকৃতিকভাবে সবজি উৎপাদনের পদ্ধতি।",
+293:         "source": "sangbad_pratidin",
+294:         "category": "Howto & Lifestyle",
+295:         "engagement_score": 61,
+296:         "analytical_reasoning": "ছাদবাগান ও হোম কাল্টিভেশন নিয়ে গৃহিণীদের মাঝে বেশ ভালো কৌতূহল দেখা যায়।"
+297:     },
+298:     {
+299:         "rank": 30,
+300:         "title": "মিষ্টি আলুর চমৎকার ৪টি স্বাস্থ্য উপকারিতা যা আপনার জানা উচিত",
+301:         "description": "ভিটামিন ও খনিজে ভরপুর মিষ্টি আলু কীভাবে ব্লাড সুগার ও হজম প্রক্রিয়া নিয়ন্ত্রণ করে।",
+302:         "source": "prothom_alo",
+303:         "category": "Howto & Lifestyle",
+304:         "engagement_score": 60,
+305:         "analytical_reasoning": "দৈনন্দিন খাদ্যের পুষ্টিগুণ ও উপকারিতা বিষয়ক ছোট কন্টেন্ট দীর্ঘমেয়াদী ভিউ জেনারেট করে।"
+306:     }
+307: ]
+308: 
+309: MOCK_SCRIPT = """[ভিজ্যুয়াল: একটি স্টাইলিশ এনিমেশন যেখানে পৃথিবী এবং চশমা পরা একটি রোবট দেখা যাচ্ছে]
+310: ন্যারেটর: আপনি কি জানেন, আমরা যে দুনিয়ায় বাস করছি তা দ্রুত বদলে যাচ্ছে? হ্যাঁ, কৃত্রিম বুদ্ধিমত্তা বা AI এখন আর কোনো দূরবর্তী ভবিষ্যৎ নয়, এটি আমাদের আজকের বাস্তব। 
+311: 
+312: [ভিজ্যুয়াল: একটি স্ক্রিন যেখানে অনেকগুলো কোড এবং গ্রাফিক্সের কারিকুরি হচ্ছে]
+313: ন্যারেটর: অনেক মানুষ ভাবছেন এআই তাদের চাকরি কেড়ে নেবে। কিন্তু আসল সত্যটি হলো, যারা এআই ব্যবহার করতে শিখবে না, তাদের চাকরিগুলো এআই ব্যবহারকারীদের কাছে চলে যাবে!
+314: 
+315: [ভিজ্যুয়াল: একজন তরুণ এআই টুল ব্যবহার করে দ্রুত লোগো ডিজাইন করছে এবং হাসছে]
+316: ন্যারেটর: তাই ভয় না পেয়ে, এই সুযোগটি ব্যবহার করুন। চ্যাটজিপিটি বা মিডজার্নির মতো টুলগুলো আপনার দৈনন্দিন কাজকে ১০ গুণ সহজ করে তুলতে পারে। 
+317: 
+318: [ভিজ্যুয়াল: ল্যাপটপের পাশে কফির মগ, স্ক্রিনে এআই টিউটোরিয়াল ওপেন করা]
+319: ন্যারেটর: আপনি যদি আজই নতুন প্রযুক্তি শিখতে শুরু করেন, তবে কালকের কাজের বাজারে আপনার মূল্য হবে সবার ওপরে। নিজেকে আপডেট রাখুন আর এআই কে বানান আপনার ক্যারিয়ারের সেরা বন্ধু।
+320: 
+321: [ভিজ্যুয়াল: লাইক ও সাবস্ক্রাইব বাটন স্ক্রিনে ভেসে উঠছে]
+322: ন্যারেটর: তথ্যটি ভালো লাগলে লাইক করুন এবং প্রযুক্তির চমৎকার আপডেট পেতে আমাদের চ্যানেলটি সাবস্ক্রাইব করতে ভুলবেন না!"""
+323: 
+324: MOCK_SCENES = [
+325:     {
+326:         "scene_number": 1,
+327:         "duration": 6,
+328:         "description": "পৃথিবী এবং চশমা পরা একটি রোবটের স্টাইলিশ থ্রিডি এনিমেশন",
+329:         "image_prompt": "A stylish 3D animation of planet earth next to a cute futuristic robot wearing spectacles, high resolution, soft lighting, tech background",
+330:         "narration": "আপনি কি জানেন, আমরা যে দুনিয়ায় বাস করছি তা দ্রুত বদলে যাচ্ছে? হ্যাঁ, কৃত্রিম বুদ্ধিমত্তা বা AI এখন আর কোনো দূরবর্তী ভবিষ্যৎ নয়, এটি আমাদের আজকের বাস্তব।"
+331:     },
+332:     {
+333:         "scene_number": 2,
+334:         "duration": 8,
+335:         "description": "ডিজিটাল ব্যাকগ্রাউন্ড যেখানে জটিল কোড, নেটওয়ার্ক লাইন্স এবং ফ্লোয়িং গ্রাফিক্স দেখা যাচ্ছে",
+336:         "image_prompt": "A modern digital screen filled with glowing blue and purple coding lines, neural network grids, professional abstract tech backdrop, sharp focus",
+337:         "narration": "অনেক মানুষ ভাবছেন এআই তাদের চাকরি কেড়ে নেবে। কিন্তু আসল সত্যটি হলো, যারা এআই ব্যবহার করতে শিখবে না, তাদের চাকরিগুলো এআই ব্যবহারকারীদের কাছে চলে যাবে!"
+338:     },
+339:     {
+340:         "scene_number": 3,
+341:         "duration": 6,
+342:         "description": "একজন হাস্যোজ্জ্বল তরুণ তার ল্যাপটপে গ্রাফিক ডিজাইনের জন্য এআই টুলস ব্যবহার করছে",
+343:         "image_prompt": "A happy young South Asian designer using a laptop in a bright cozy studio, creating artwork with AI tools on screen, close up, warm atmosphere",
+344:         "narration": "তাই ভয় না পেয়ে, এই সুযোগটি ব্যবহার করুন। চ্যাটজিপিটি বা মিডজার্নির মতো টুলগুলো আপনার দৈনন্দিন কাজকে ১০ গুণ সহজ করে তুলতে পারে।"
+345:     },
+346:     {
+347:         "scene_number": 4,
+348:         "duration": 7,
+349:         "description": "ল্যাপটপ স্ক্রিনে এআই কোর্স ও টিউটোরিয়াল প্লে হচ্ছে, পাশে কফির মগ",
+350:         "image_prompt": "A wooden workspace desk with a coffee mug, laptop showing code tutorals and AI learning interfaces, cozy and productivity vibes, cinematic depth of field",
+351:         "narration": "আপনি যদি আজই নতুন প্রযুক্তি শিখতে শুরু করেন, তবে কালকের কাজের বাজারে আপনার মূল্য হবে সবার ওপরে। নিজেকে আপডেট রাখুন আর এআই কে বানান আপনার ক্যারিয়ারের সেরা বন্ধু।"
+352:     },
+353:     {
+354:         "scene_number": 5,
+355:         "duration": 5,
+356:         "description": "মোবাইল স্ক্রিনে সাবস্ক্রাইব ও লাইক বাটনের ত্রিমাত্রিক পপআপ",
+357:         "image_prompt": "A 3D render of YouTube Like and Subscribe buttons floating in the air, glowing neon accents, clean dark background",
+358:         "narration": "তথ্যটি ভালো লাগলে লাইক করুন এবং প্রযুক্তির চমৎকার আপডেট পেতে আমাদের চ্যানেলটি সাবস্ক্রাইব করতে ভুলবেন না!"
+359:     }
+360: ]
+361: 
+362: # Helper to run LLM invocation
+363: def run_llm_prompt(system_prompt: str, human_prompt: str, model_name: str) -> str:
+364:     if MOCK_LLM:
+365:         return ""
+366:     try:
+367:         llm = ChatOllama(
+368:             base_url=OLLAMA_BASE_URL,
+369:             model=model_name,
+370:             temperature=0.7
+371:         )
+372:         messages = [
+373:             SystemMessage(content=system_prompt),
+374:             HumanMessage(content=human_prompt)
+375:         ]
+376:         response = llm.invoke(messages)
+377:         return response.content.strip()
+378:     except Exception as e:
+379:         print(f"Error calling remote Ollama: {e}")
+380:         raise e
+381: 
+382: # Node 1: Topic Collector
+383: def collect_topics_node(state: WorkflowState) -> Dict[str, Any]:
+384:     print("--- NODE: COLLECT TOPICS ---")
+385:     raw_list = get_merged_trends()
+386:     return {"raw_topics": raw_list}
+387: 
+388: # Node 2: Topic Ranker and Filter (Subagent 2) with Structured Output
+389: def rank_topics_node(state: WorkflowState) -> Dict[str, Any]:
+390:     print("--- NODE: RANK AND FILTER TOPICS (Structured Output & Custom Categories) ---")
+391:     raw = state.get("raw_topics", [])
+392:     model_name = state.get("model", "llama3:latest")
+393:     
+394:     if not raw or MOCK_LLM:
+395:         print("MOCK_LLM is enabled or raw feeds are empty. Returning mock ranked topics list.")
+396:         return {"ranked_topics": MOCK_RANKED_30_TOPICS}
+397: 
+398:     topics_str = ""
+399:     for idx, item in enumerate(raw[:60]):
+400:         topics_str += f"- Title: {item['title']}\n  Description: {item.get('description', '')}\n  Source: {item['source']}\n\n"
+401: 
+402:     system_prompt = (
+403:         "You are an expert Bengali Content Strategist and AI Video Producer. Your task is to evaluate raw trending topics and rank the top 30.\n"
+404:         "Here are the strict filtering and ranking guidelines:\n"
+405:         "1. STRICTLY FILTER OUT all political topics, political figures, government policy debates, election news, and crime reports.\n"
+406:         "2. Prioritize topics that are written in Bengali or are highly appealing to Bengali-speaking audiences (West Bengal & Bangladesh).\n"
+407:         "3. Focus on, categorize, and rank the top 30 topics based on these exact targeted categories and subtopics:\n"
+408:         "   - Gaming: Mobile gaming (BGMI, Free Fire), PC/console gameplay, walkthroughs, tips/tricks, live streaming, esports highlights\n"
+409:         "   - Tech & AI: Mobile reviews, gadget unboxing, AI tools (ChatGPT, automation), coding, software tips, non-political tech news\n"
+410:         "   - Howto & Lifestyle: Cooking recipes, street food, DIY projects, home decoration, cleaning hacks, life hacks\n"
+411:         "   - Fashion & Beauty: Makeup, haircare, traditional outfits (saree styling), fashion hauls, grooming\n"
+412:         "   - Education: School subjects (math, science), exam prep (SSC, WBPSC), language learning, career guidance, GK\n"
+413:         "   - Travel & Food: Travel vlogs (India/Bengal), budget travel, hotel reviews, street food reviews, restaurant exploration\n"
+414:         "   - Pets & Animals: Pet care, animal rescue, funny pet clips, training\n"
+415:         "   - People & Blogs: Daily vlogs, family content, day-in-the-life, couple content, student life\n"
+416:         "   - Art & Creativity: Drawing, painting, digital art, handicrafts, calligraphy, creative work\n"
+417:         "   - Motivation: Motivational speeches, productivity tips, habit building, minimalism, success stories\n"
+418:         "   - Podcasts: Storytelling, personal interviews, startup discussions, tech talks, philosophy\n"
+419:         "   - Safe Pranks & Comedy: Safe/ethical prank videos, funny short clips, comedy sketches\n\n"
+420:         "4. HIGH-GROWTH TOPICS PRIORITIZATION: Give extra weight and higher ranking to topics covering Cooking + Street Food, Mobile/Tech reviews, Mobile gaming, Daily vlogs, and quick Shorts content.\n"
+421:         "5. Output must include: rank (1-30), catchy title in Bengali, outline description, source, target category (from the list above), engagement score out of 100, and a detailed analytical reasoning of its Bengali appeal.\n"
+422:         "You must return the response matching the required structured schema exactly."
+423:     )
+424: 
+425:     try:
+426:         print(f"Connecting to Ollama with model {model_name} for Structured Output...")
+427:         llm = ChatOllama(
+428:             base_url=OLLAMA_BASE_URL,
+429:             model=model_name,
+430:             temperature=0.7
+431:         )
+432:         # Bind the Pydantic model for structured output
+433:         structured_llm = llm.with_structured_output(TopicAnalysisResponse)
+434:         messages = [
+435:             SystemMessage(content=system_prompt),
+436:             HumanMessage(content=f"Please rank the top 30 topics from these raw feeds according to the guidelines:\n\n{topics_str}")
+437:         ]
+438:         
+439:         response = structured_llm.invoke(messages)
+440:         # Parse output into dictionaries
+441:         ranked_list = []
+442:         for topic in response.topics:
+443:             ranked_list.append({
+444:                 "rank": topic.rank,
+445:                 "title": topic.title,
+446:                 "description": topic.description,
+447:                 "source": topic.source,
+448:                 "category": topic.category,
+449:                 "engagement_score": topic.engagement_score,
+450:                 "analytical_reasoning": topic.analytical_reasoning
+451:             })
+452:             
+453:         print(f"Successfully retrieved {len(ranked_list)} structured topics from Ollama!")
+454:         if len(ranked_list) > 0:
+455:             return {"ranked_topics": ranked_list}
+456:             
+457:     except Exception as e:
+458:         print(f"Structured output call failed: {e}")
+459:         print("Attempting to parse response as raw json...")
+460:     
+461:     print("Using mock ranked topics list fallback.")
+462:     return {"ranked_topics": MOCK_RANKED_30_TOPICS}
+463: 
+464: # LLM API: Script Generation
+465: def generate_script_llm(topic: str, model_name: str) -> str:
+466:     print(f"--- GENERATING SCRIPT FOR TOPIC: {topic} ({model_name}) ---")
+467:     if MOCK_LLM:
+468:         return MOCK_SCRIPT
+469:         
+470:     system_prompt = (
+471:         "You are an expert Bengali YouTube scriptwriter. Create an engaging and structured YouTube script on the selected topic.\n"
+472:         "The script should be written in conversational, standard Bengali.\n"
+473:         "Structure details:\n"
+474:         "- Hook (প্রথম ৫ সেকেন্ডের আকর্ষক কথা)\n"
+475:         "- Intro (ভূমিকা)\n"
+476:         "- Main Points (মূল বিষয়বস্তু)\n"
+477:         "- Outro & Call to Action (উপসংহার ও সাবস্ক্রাইব করার অনুরোধ)\n"
+478:         "Stricly include scene marker cues in square brackets, e.g., '[ভিজ্যুয়াল: স্টাইলিশ রোবট ছবি]' before each narration sentence to guide the image search / editing process."
+479:     )
+480:     human_prompt = f"Please write a YouTube script in Bengali about: {topic}"
+481:     
+482:     try:
+483:         content = run_llm_prompt(system_prompt, human_prompt, model_name)
+484:         if content:
+485:             return content
+486:     except Exception as e:
+487:         print(f"Script generation LLM error: {e}")
+488:     return MOCK_SCRIPT
+489: 
+490: # LLM API: Script Refinement
+491: def refine_script_llm(current_script: str, feedback: str, model_name: str) -> str:
+492:     print(f"--- REFINING SCRIPT WITH FEEDBACK: {feedback} ---")
+493:     if MOCK_LLM:
+494:         return current_script + f"\n\n[এডিটর নোট: স্ক্রিপ্ট সংশোধন করা হয়েছে প্রতিক্রিয়া অনুযায়ী: '{feedback}']"
+495: 
+496:     system_prompt = (
+497:         "You are an expert Bengali scriptwriter. The user is not satisfied with the current script and wants changes.\n"
+498:         "Please rewrite the script incorporating their feedback. Make sure to keep the square-bracket scene markers '[ভিজ্যুয়াল: ...]' before each section of narration."
+499:     )
+500:     human_prompt = (
+501:         f"Here is the current script:\n{current_script}\n\n"
+502:         f"User feedback/changes required: {feedback}\n\n"
+503:         f"Provide the updated Bengali script:"
+504:     )
+505:     
+506:     try:
+507:         content = run_llm_prompt(system_prompt, human_prompt, model_name)
+508:         if content:
+509:             return content
+510:     except Exception as e:
+511:         print(f"Script refinement LLM error: {e}")
+512:     return current_script
+513: 
+514: # LLM API: Scene Breakdown
+515: def generate_scenes_llm(script: str, model_name: str) -> List[Dict[str, Any]]:
+516:     print(f"--- GENERATING SCENE BREAKDOWN ---")
+517:     if MOCK_LLM:
+518:         return MOCK_SCENES
+519: 
+520:     system_prompt = (
+521:         "You are an expert video director. Your job is to break down a Bengali YouTube script into visual scenes.\n"
+522:         "For each distinct section of the script, create a scene object containing:\n"
+523:         "1. scene_number (integer)\n"
+524:         "2. duration (integer in seconds, e.g., 5 to 10 seconds)\n"
+525:         "3. description (detailed explanation of the visual in Bengali)\n"
+526:         "4. image_prompt (a highly descriptive visual prompt written in English for Stable Diffusion/Midjourney to generate this image)\n"
+527:         "5. narration (the exact Bengali sentence spoken in this scene)\n\n"
+528:         "Output the result strictly as a valid JSON array of scene objects. Do not include any markdown wrap (like ```json) or other conversational wrapper text. The JSON format:\n"
+529:         "[\n"
+530:         "  {\n"
+531:         "    \"scene_number\": 1,\n"
+532:         "    \"duration\": 7,\n"
+533:         "    \"description\": \"...\",\n"
+534:         "    \"image_prompt\": \"...\",\n"
+535:         "    \"narration\": \"...\"\n"
+536:         "  }\n"
+537:         "]"
+538:     )
+539:     
+540:     try:
+541:         content = run_llm_prompt(system_prompt, f"Break down this script into scenes:\n\n{script}", model_name)
+542:         json_match = re.search(r'\[\s*\{.*\}\s*\]', content, re.DOTALL)
+543:         if json_match:
+544:             return json.loads(json_match.group(0))
+545:     except Exception as e:
+546:         print(f"Scene breakdown LLM error: {e}")
+547:     return MOCK_SCENES
+548: 
+549: # Build the Graph
+550: workflow = StateGraph(WorkflowState)
+551: workflow.add_node("collect_topics", collect_topics_node)
+552: workflow.add_node("rank_topics", rank_topics_node)
+553: workflow.set_entry_point("collect_topics")
+554: workflow.add_edge("collect_topics", "rank_topics")
+555: workflow.add_edge("rank_topics", END)
+556: 
+557: app_graph = workflow.compile()
+558: 
+The above content shows the entire, complete file contents of the requested file.

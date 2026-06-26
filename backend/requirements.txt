@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+langgraph
+langchain-core>=0.2.20
+langchain-ollama
+feedparser
+requests
+pydantic
+youtube-search-python
+python-dotenv
+
